@@ -8,6 +8,7 @@ import { db } from '@/lib/db/client';
 import { movies } from '@/lib/db/schema';
 import { eq } from 'drizzle-orm';
 import { extractTagsBySource, extractActressBySource } from '@/lib/scrape/detail-tags';
+import { getJavrateSearchUrl, parseJavrateSearchHtml } from '@/lib/scrape/javrate-search';
 import { getFallbackCoverUrl, getManualMovieIdentity, isUnusableDetailPage } from '@/lib/manual-movie';
 import { enrichPersistedMovie } from '@/lib/metadata-enrichment';
 import { canonicalizeActressName } from '@/lib/actress-matcher';
@@ -47,9 +48,11 @@ async function fetchDirect(url: string): Promise<{ html: string; status: number 
  * Node fetch 的 TLS 指紋會被 CF 直接擋（403），代理端用瀏覽器方式抓回頁面。
  * 本機與 Vercel 皆可用。
  */
-async function fetchViaJina(url: string): Promise<{ html: string; status: number }> {
+async function fetchViaJina(url: string, timeoutMs = 60_000): Promise<{ html: string; status: number }> {
   const res = await fetch(`https://r.jina.ai/${url}`, {
-    headers: { ...BROWSER_HEADERS, 'X-Return-Format': 'html' },
+    // 不可帶 BROWSER_HEADERS：Jina 對假冒瀏覽器 UA 的程式請求一律回 403（2026-12-22 實測）
+    headers: { 'Accept-Language': BROWSER_HEADERS['Accept-Language'], 'X-Return-Format': 'html' },
+    signal: AbortSignal.timeout(timeoutMs),
   });
   return { html: await res.text(), status: res.status };
 }
@@ -78,6 +81,53 @@ async function fetchViaCurl(url: string): Promise<{ html: string; status: number
   return { html: stdout.slice(0, cut), status: Number(stdout.slice(cut + 1).trim()) };
 }
 
+type DetailPage = { $: cheerio.CheerioAPI; title: string; blocked: boolean };
+
+/** 抓詳情頁，被擋就逐級降級：直連 → curl → Jina。 */
+async function fetchDetailPage(url: string): Promise<DetailPage> {
+  let { html, status } = await fetchDirect(url);
+  let $ = cheerio.load(html);
+  let title = parseTitle($);
+
+  // 直連被 Cloudflare 擋下 → 先試 curl 子行程（繞 JA3 指紋封鎖，本機最可靠）
+  if (looksBlocked(status, title)) {
+    try {
+      ({ html, status } = await fetchViaCurl(url));
+      $ = cheerio.load(html);
+      title = parseTitle($);
+    } catch (curlError) {
+      // 無 curl 的環境（如 Vercel）或 curl 也失敗 → 交給下一招
+      console.warn('[POST /api/movies] curl 降級失敗:', (curlError as Error).message);
+    }
+  }
+
+  // curl 也不行 → 改走 Jina reader 代理重抓
+  if (looksBlocked(status, title)) {
+    ({ html, status } = await fetchViaJina(url));
+    $ = cheerio.load(html);
+    title = parseTitle($);
+  }
+  return { $, title, blocked: looksBlocked(status, title) };
+}
+
+/** 其他站的網址先用番號找 Javrate；查無或任何一步失敗都回 null，改用原網址。 */
+async function findJavratePage(code: string): Promise<{ url: string; page: DetailPage } | null> {
+  try {
+    const { html } = await fetchViaJina(getJavrateSearchUrl(code), 20_000);
+    const match = parseJavrateSearchHtml(html, code);
+    if (!match) return null;
+    // Javrate 直連與 curl 都會被 Cloudflare 擋，直接走 Jina
+    const detail = await fetchViaJina(match.url, 30_000);
+    const $ = cheerio.load(detail.html);
+    const title = parseTitle($);
+    if (looksBlocked(detail.status, title)) return null;
+    return { url: match.url, page: { $, title, blocked: false } };
+  } catch (error) {
+    console.warn(`[POST /api/movies] ${code} 查 Javrate 失敗，改用原網址:`, (error as Error).message);
+    return null;
+  }
+}
+
 export async function GET() {
   try {
     const movies = await listMovies();
@@ -101,36 +151,16 @@ export async function POST(req: Request) {
         { status: 400 }
       );
     }
-    const { url } = parsed.data;
+    const identity = getManualMovieIdentity(parsed.data.url);
+    const javrate = identity.source !== 'Javrate' && identity.code
+      ? await findJavratePage(identity.code)
+      : null;
+    const url = javrate?.url ?? parsed.data.url;
+    const source = javrate ? 'Javrate' : identity.source;
 
-    const identity = getManualMovieIdentity(url);
-    const source = identity.source;
-
-    let { html, status } = await fetchDirect(url);
-    let $ = cheerio.load(html);
-    let title = parseTitle($);
-
-    // 直連被 Cloudflare 擋下 → 先試 curl 子行程（繞 JA3 指紋封鎖，本機最可靠）
-    if (looksBlocked(status, title)) {
-      try {
-        ({ html, status } = await fetchViaCurl(url));
-        $ = cheerio.load(html);
-        title = parseTitle($);
-      } catch (curlError) {
-        // 無 curl 的環境（如 Vercel）或 curl 也失敗 → 交給下一招
-        console.warn('[POST /api/movies] curl 降級失敗:', (curlError as Error).message);
-      }
-    }
-
-    // curl 也不行 → 改走 Jina reader 代理重抓
-    if (looksBlocked(status, title)) {
-      ({ html, status } = await fetchViaJina(url));
-      $ = cheerio.load(html);
-      title = parseTitle($);
-    }
+    const { $, title: pageTitle, blocked: metadataUnavailable } = javrate?.page ?? await fetchDetailPage(url);
 
     // 詳情頁被封鎖時仍可用網址中的番號建立收藏；避免把挑戰頁標題存進 DB。
-    const metadataUnavailable = looksBlocked(status, title);
     if (metadataUnavailable && !identity.code) {
       return NextResponse.json(
         { success: false, error: `${source} 詳情頁受保護，且網址無法辨識番號` },
@@ -139,9 +169,9 @@ export async function POST(req: Request) {
     }
 
     // 去掉標題尾端的站名後綴（如「… | Javrate」），同時讓女優名落在標題結尾以利擷取
-    title = metadataUnavailable
+    const title = metadataUnavailable
       ? identity.code!
-      : title.replace(/\s*[|｜]\s*(?:Javrate|Jable|MissAV|SupJav)\s*$/i, '').trim();
+      : pageTitle.replace(/\s*[|｜]\s*(?:Javrate|Jable|MissAV|SupJav)\s*$/i, '').trim();
 
     let imageUrl = metadataUnavailable ? '' : $('meta[property="og:image"]').attr('content') || '';
 

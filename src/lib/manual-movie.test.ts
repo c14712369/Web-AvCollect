@@ -16,42 +16,28 @@ test('Jable 單片網址可在無法抓取詳情頁時取得標準番號', () =>
   );
 });
 
-test('片源優先級：高畫質優先 ➔ Javrate 無碼 ➔ 同畫質普通有碼 Jable 優先', () => {
-  // 1. 同為 720p 普通有碼：Jable 播放順暢度優於 Javrate 與 MissAV
-  assert.equal(shouldUpgradeSource({ source: 'Javrate', code: 'MIDA-837' }, { source: 'Jable', code: 'MIDA-837' }), true);
-  assert.equal(shouldUpgradeSource({ source: 'MissAV', code: 'MIDA-837' }, { source: 'Jable', code: 'MIDA-837' }), true);
-  assert.equal(shouldUpgradeSource({ source: 'Jable', code: 'MIDA-837' }, { source: 'Javrate', code: 'MIDA-837' }), false);
+test('片源優先級：Javrate 一律優先 ➔ 其餘站台比畫質 ➔ Jable 優先於 MissAV', () => {
+  const upgrade = (current: string, incoming: string) =>
+    shouldUpgradeSource({ source: current, code: 'MIDA-837' }, { source: incoming, code: 'MIDA-837' });
 
-  // 2. 劇情用語「愛液流出/体液流出」不誤判為無碼，普通有碼仍應轉至 Jable
+  // 1. Javrate 取代其他站，且不會被換回去
+  assert.equal(upgrade('Jable', 'Javrate'), true);
+  assert.equal(upgrade('MissAV', 'Javrate'), true);
+  assert.equal(upgrade('Javrate', 'Jable'), false);
+  assert.equal(upgrade('MissAV', 'Jable'), true);
+
+  // 2. 其他站畫質較高也不換掉 Javrate
+  const hd = { source: 'MissAV', code: 'MIDA-837', title: 'MIDA-837 [1080p]' };
+  assert.equal(shouldUpgradeSource({ source: 'Javrate', code: 'MIDA-837' }, hd), false);
+  assert.equal(shouldUpgradeSource(hd, { source: 'Javrate', code: 'MIDA-837' }), true);
+
+  // 3. 例外：有碼 Javrate 不換掉已知無碼版；劇情用語「愛液流出」不算無碼
+  const uncensored = { source: 'MissAV', code: 'FNS-272', title: 'FNS-272 無碼破解流出' };
+  assert.equal(shouldUpgradeSource(uncensored, { source: 'Javrate', code: 'FNS-272' }), false);
+  assert.equal(shouldUpgradeSource({ source: 'Javrate', code: 'FNS-272' }, uncensored), true);
   assert.equal(
-    shouldUpgradeSource(
-      { source: 'Javrate', code: 'FNS-191', title: '愛液流出絕頂痙攣 楓富愛' },
-      { source: 'Jable', code: 'FNS-191' }
-    ),
+    shouldUpgradeSource({ source: 'Jable', code: 'FNS-191', title: '愛液流出絕頂痙攣 楓富愛' }, { source: 'Javrate', code: 'FNS-191' }),
     true
-  );
-
-  // 3. Javrate 無碼（天然無碼、-U、標題含無碼）：優先度高於 Jable 有碼
-  assert.equal(
-    shouldUpgradeSource(
-      { source: 'Javrate', code: 'FC2-PPV-1234567' },
-      { source: 'Jable', code: 'FC2-PPV-1234567' }
-    ),
-    false
-  );
-  assert.equal(
-    shouldUpgradeSource(
-      { source: 'Javrate', code: 'MIDA-837-U' },
-      { source: 'Jable', code: 'MIDA-837' }
-    ),
-    false
-  );
-  assert.equal(
-    shouldUpgradeSource(
-      { source: 'Javrate', code: 'FNS-272', title: 'FNS-272 無碼破解流出' },
-      { source: 'Jable', code: 'FNS-272' }
-    ),
-    false
   );
 
   // 4. 高畫質碾壓：1080p / 4K 優於 720p

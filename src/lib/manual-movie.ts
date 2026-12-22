@@ -104,11 +104,10 @@ export function getManualMovieIdentity(url: string): {
 }
 
 /**
- * 階梯式判定兩片源是否允許升級：
+ * 判定是否以 incoming 取代 current：
  * 1. 未知來源一律不得覆蓋已知來源
- * 2. 畫質優先：4K > 1080p > 720p > 480p
- * 3. 畫質相同時，無碼版優先（無碼 > 有碼）
- * 4. 畫質與有無碼均相同時，播放體驗佳者優先（Jable > MissAV > Javrate）
+ * 2. Javrate 優先於所有其他站（例外：有碼的 Javrate 不換掉已知無碼版）
+ * 3. 其餘站台之間：畫質優先 ➔ 無碼優先 ➔ 有碼 Jable > MissAV、無碼 MissAV > Jable
  */
 export function shouldUpgradeSource(
   current: string | SourceEvaluationContext,
@@ -121,6 +120,15 @@ export function shouldUpgradeSource(
   const curRank = SOURCE_CENSORED_RANK[curCtx.source] ?? 0;
   const inRank = SOURCE_CENSORED_RANK[inCtx.source] ?? 0;
   if (curRank > 0 && inRank === 0) return false;
+
+  // Javrate 有的一律用 Javrate（不看畫質）；唯一例外：不拿有碼版換掉已知的無碼版
+  if ((curCtx.source === 'Javrate') !== (inCtx.source === 'Javrate')) {
+    const javrateIncoming = inCtx.source === 'Javrate';
+    const javrate = javrateIncoming ? inCtx : curCtx;
+    const other = javrateIncoming ? curCtx : inCtx;
+    const javrateWins = isUncensoredItem(javrate) || !isUncensoredItem(other);
+    return javrateWins === javrateIncoming;
+  }
 
   // 1. 畫質等級比較
   const curRes = detectResolutionRank(curCtx);
@@ -135,7 +143,7 @@ export function shouldUpgradeSource(
   if (!curUncensored && inUncensored) return true;
 
   // 3. 畫質與有無碼皆相同：
-  // 若為無碼片，Javrate 優先保留；若為普通有碼片，Jable 優先播放
+  // 無碼片 MissAV 優先；普通有碼片 Jable 優先
   if (curUncensored && inUncensored) {
     const curUncRank = SOURCE_UNCENSORED_RANK[curCtx.source] ?? 0;
     const inUncRank = SOURCE_UNCENSORED_RANK[inCtx.source] ?? 0;
