@@ -1,12 +1,13 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import {
   applyFavoriteDelta,
   buildTogglePayload,
   type FavoriteDelta,
 } from '@/lib/favorites-payload';
+import { seedQuery, type ServerSnapshot } from '@/lib/server-snapshot';
 
 const QUERY_KEY = ['favorites'] as const;
 
@@ -27,14 +28,19 @@ const writeFavorites = async (payload: FavoritesWrite): Promise<void> => {
   if (!res.ok) throw new Error('Failed to save favorites');
 };
 
-export const useFavorites = () => {
+/** 尚未載入時的固定參照，避免每次 render 都換新陣列而觸發重算。 */
+const NOT_LOADED: string[] = [];
+
+export const useFavorites = (snapshot?: ServerSnapshot<string[]>) => {
   const queryClient = useQueryClient();
-  const { data: favorites = [] } = useQuery({
+  const { data: favorites = NOT_LOADED } = useQuery({
     queryKey: QUERY_KEY,
     queryFn: fetchFavorites,
+    ...seedQuery(snapshot),
   });
 
-  const mutation = useMutation({
+  // mutate 參照固定，toggleFavorite 才不會每次 render 都換新，卡片的 memo 才有效
+  const { mutate } = useMutation({
     mutationFn: writeFavorites,
     onMutate: async (payload) => {
       await queryClient.cancelQueries({ queryKey: QUERY_KEY });
@@ -51,29 +57,27 @@ export const useFavorites = () => {
     },
   });
 
-  const isFavorite = useCallback(
-    (code: string) => favorites.includes(code),
-    [favorites]
-  );
+  const favoriteSet = useMemo(() => new Set(favorites), [favorites]);
+  const isFavorite = useCallback((code: string) => favoriteSet.has(code), [favoriteSet]);
 
   const toggleFavorite = useCallback(
     (code: string) => {
       const cached = queryClient.getQueryData<string[]>(QUERY_KEY);
-      mutation.mutate(buildTogglePayload(code, (cached ?? []).includes(code)));
+      mutate(buildTogglePayload(code, (cached ?? []).includes(code)));
     },
-    [mutation, queryClient]
+    [mutate, queryClient]
   );
 
   /** 單筆加入收藏（已收藏則不動）；新增片子時用。 */
   const addFavorite = useCallback(
-    (code: string) => mutation.mutate({ op: 'add', code }),
-    [mutation]
+    (code: string) => mutate({ op: 'add', code }),
+    [mutate]
   );
 
   /** 整份覆蓋：僅供匯入使用，會清掉現有收藏。 */
   const replaceFavorites = useCallback(
-    (codes: string[]) => mutation.mutate({ op: 'replace', codes }),
-    [mutation]
+    (codes: string[]) => mutate({ op: 'replace', codes }),
+    [mutate]
   );
 
   return { favorites, toggleFavorite, isFavorite, addFavorite, replaceFavorites };

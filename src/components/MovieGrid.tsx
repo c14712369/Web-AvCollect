@@ -1,19 +1,25 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'framer-motion';
 import { Info } from 'lucide-react';
+import dynamic from 'next/dynamic';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import type { Movie } from '@/types/av';
 import { pageFromSearchParam } from '@/lib/client-state';
 import { openMovieExternally } from '@/lib/open-movie';
 import { AvCard } from './AvCard';
-import { CardContextMenu, type CardMenuState } from './CardContextMenu';
+import type { CardMenuState } from './CardContextMenu';
 import { Pagination } from './Pagination';
+
+// 選單連同動畫庫獨立成一包，首屏畫出後才下載
+const CardContextMenu = dynamic(() => import('./CardContextMenu').then((m) => m.CardContextMenu), { ssr: false });
+
+/** 首屏第一排（桌機 4 欄、手機 2×2）：優先載入，其餘捲到才載。 */
+const PRIORITY_COVERS = 4;
 
 interface MovieGridProps {
   movies: Movie[];
-  favorites: string[];
+  isFavorite: (code: string) => boolean;
   onToggleFavorite: (code: string) => void;
   /** 一頁顯示幾部，預設 24。 */
   pageSize?: number;
@@ -26,7 +32,7 @@ interface MovieGridProps {
 
 export function MovieGrid({
   movies,
-  favorites,
+  isFavorite,
   onToggleFavorite,
   pageSize = 24,
   resetKey,
@@ -86,28 +92,27 @@ export function MovieGrid({
 
   if (movies.length === 0) {
     return (
-      <motion.div
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="flex flex-col items-center justify-center py-32 text-center"
+      <div
+        className="animate-rise-in flex flex-col items-center justify-center py-32 text-center"
       >
         <div className="mb-4 rounded-full bg-white/5 p-4">
           <Info className="h-8 w-8 text-white/20" />
         </div>
         <h3 className="text-lg font-medium text-white/60">找不到相符的結果</h3>
         <p className="text-sm text-white/30">請嘗試更改搜尋關鍵字或篩選條件</p>
-      </motion.div>
+      </div>
     );
   }
 
   return (
     <div>
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-        {pageItems.map((movie) => (
+        {pageItems.map((movie, index) => (
           <div key={movie.code}>
             <AvCard
               movie={movie}
-              favorited={favorites.includes(movie.code)}
+              favorited={isFavorite(movie.code)}
+              priority={index < PRIORITY_COVERS}
               onToggleFavorite={onToggleFavorite}
               onOpen={openMovieExternally}
               onOpenMenu={openMenu}
@@ -120,7 +125,7 @@ export function MovieGrid({
       <CardContextMenu
         state={menu}
         onClose={closeMenu}
-        favorited={menu ? favorites.includes(menu.movie.code) : false}
+        favorited={menu ? isFavorite(menu.movie.code) : false}
         onToggleFavorite={onToggleFavorite}
         onDeleteUpcoming={onDeleteUpcoming}
       />

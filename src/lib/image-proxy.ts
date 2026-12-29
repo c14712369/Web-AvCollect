@@ -10,6 +10,7 @@ export const IMAGE_HOST_REFERERS = {
   'missav.com': 'https://missav.com/',
   'fourhoi.com': 'https://missav.ai/',
   'eightcdn.com': 'https://missav.com/',
+  'd.surrit.com': 'https://missav.com/',
   'avking.xyz': 'https://javrate.com/',
   'supjav.com': 'https://supjav.com/',
   'javrate.com': 'https://javrate.com/',

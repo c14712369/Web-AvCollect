@@ -44,6 +44,12 @@
   --color-input: var(--input);
   --color-ring: var(--ring);
 
+  --animate-rise-in: rise-in 0.3s cubic-bezier(0.23, 1, 0.32, 1) both;
+  @keyframes rise-in {
+    from { opacity: 0; transform: translateY(20px); }
+    to { opacity: 1; transform: none; }
+  }
+
   --radius-lg: var(--radius);
   --radius-md: calc(var(--radius) - 2px);
   --radius-sm: calc(var(--radius) - 4px);

@@ -12,6 +12,8 @@ test('圖片代理只放行白名單網域與其子網域', () => {
   assert.equal(isAllowedImageHost('img.cdn.jable.tv'), true);
   assert.equal(isAllowedImageHost('cdn.up-timely.com'), true);
   assert.equal(isAllowedImageHost('www.sod.co.jp'), true);
+  assert.equal(isAllowedImageHost('d.surrit.com'), true);
+  assert.equal(isAllowedImageHost('surrit.com'), false);
   assert.equal(isAllowedImageHost('169.254.169.254'), false);
   assert.equal(isAllowedImageHost('localhost'), false);
   assert.equal(isAllowedImageHost('jable.tv.evil.com'), false);

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { countActressAppearances, getActressVariants, matchActress, canonicalizeActressName } from './actress-matcher';
-import { isActressInMovie, listActressNames } from './actress-matcher';
+import { ACTRESS_NAME_MAP, countMoviesByActress, createActressFinder, isActressInMovie, listActressNames } from './actress-matcher';
 
 // 收藏限定的女優下拉選項來自收藏片的 actress 欄位切割，
 // 因此「同字串自比對」必須恆為 true，否則篩選必定零結果。
@@ -106,14 +106,35 @@ test('getActressVariants：改動回傳陣列不會污染後續比對', () => {
   assert.equal(matchActress('明里紬', '明里つむぎ'), true);
 });
 
-test('isActressInMovie：女優欄位或標題任一命中即算，重複查詢結果一致', () => {
+test('isActressInMovie：女優欄位或標題任一命中即算', () => {
   const byActress = { actress: '明里つむぎ', title: '作品' };
   const byTitle = { actress: null, title: '作品 明里つむぎ' };
   const none = { actress: '高橋聖子', title: '作品' };
-  for (let i = 0; i < 2; i++) {
-    assert.equal(isActressInMovie('明里紬', byActress), true);
-    assert.equal(isActressInMovie('明里紬', byTitle), true);
-    assert.equal(isActressInMovie('明里紬', none), false);
-    assert.equal(isActressInMovie('高橋聖子', none), true);
+  assert.equal(isActressInMovie('明里紬', byActress), true);
+  assert.equal(isActressInMovie('明里紬', byTitle), true);
+  assert.equal(isActressInMovie('明里紬', none), false);
+  assert.equal(isActressInMovie('高橋聖子', none), true);
+});
+
+// 索引法是 matchActress 的加速版，兩者規則一旦分歧，選單片數就會和篩選結果對不上。
+test('createActressFinder：對照表全部名字 × 全部譯名，結果與逐一 matchActress 相同', () => {
+  const names = [...Object.keys(ACTRESS_NAME_MAP), 'miru', 'Rae Lil Black'];
+  const texts = [
+    ...Object.values(ACTRESS_NAME_MAP).flat().map((n) => `作品 ${n} 主演`),
+    'featuring miru today', 'miruku drink', 'RAE  LIL BLACK 特集', '三上悠亜、明里つむぎ 共演', '',
+  ];
+  const find = createActressFinder(names);
+  for (const text of texts) {
+    assert.deepEqual([...find(text)].sort(), names.filter((n) => matchActress(n, text)).sort(), text);
   }
+});
+
+test('countMoviesByActress：欄位與標題同時命中只算一部，0 部不列出', () => {
+  assert.deepEqual(
+    countMoviesByActress(['明里紬', '明里紬', '高橋聖子'], [
+      { actress: '明里つむぎ', title: '明里紬 作品' },
+      { actress: null, title: '明里つむぎ 作品' },
+    ]),
+    { 明里紬: 2 }
+  );
 });

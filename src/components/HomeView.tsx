@@ -1,36 +1,51 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useTransition } from 'react';
+import dynamic from 'next/dynamic';
 import { Loader2 } from 'lucide-react';
 import type { Movie } from '@/types/av';
+import type { Library } from '@/lib/db/queries';
 import { Header, type SortOption } from './Header';
 import { MovieGrid } from './MovieGrid';
-import { AddMovieDialog } from './AddMovieDialog';
-import { AddResultToast, type AddResult } from './AddResultToast';
+import type { AddResult } from './AddResultToast';
 import { useFavorites } from '@/hooks/useFavorites';
 import { usePreferredActresses } from '@/hooks/usePreferredActresses';
 import { useAddMovie, useMovies } from '@/hooks/useMovies';
 import { useUpcomingMovies, useDeleteUpcomingMovie } from '@/hooks/useUpcomingMovies';
 import { useKeyboardShortcuts } from '@/hooks/useKeyboardShortcuts';
-import { countActressAppearances, isActressInMovie, listActressNames, matchActress } from '@/lib/actress-matcher';
+import {
+  countActressAppearances,
+  countMoviesByActress,
+  createActressFinder,
+  isActressInMovie,
+  listActressNames,
+} from '@/lib/actress-matcher';
 import { sortMovies, type SortDirection } from '@/lib/movie-sort';
 import { toIsoTimestamp } from '@/lib/client-state';
 import { shouldFetchUpcoming, UPCOMING_PREFETCH_DELAY_MS } from '@/lib/interaction-performance';
 
+// 首屏不需要、且會帶進動畫庫的部分獨立下載
+const AddMovieDialog = dynamic(() => import('./AddMovieDialog').then((m) => m.AddMovieDialog), { ssr: false });
+const AddResultToast = dynamic(() => import('./AddResultToast').then((m) => m.AddResultToast), { ssr: false });
+
 /** 固定參照，避免每次 render 都讓下游 useMemo 失效。 */
 const NO_MOVIES: Movie[] = [];
+const NO_NAMES: string[] = [];
 
 interface HomeViewProps {
-  initialMovies: Movie[];
+  library: Library;
 }
 
-export function HomeView({ initialMovies }: HomeViewProps) {
-  const { data: movies = initialMovies } = useMovies();
+export function HomeView({ library }: HomeViewProps) {
+  const { loadedAt } = library;
+  const { data: movies = library.movies } = useMovies({ data: library.movies, loadedAt });
   const addMovie = useAddMovie();
-  const { favorites, toggleFavorite, isFavorite, addFavorite } = useFavorites();
-  const preferredActresses = usePreferredActresses();
+  const { toggleFavorite, isFavorite, addFavorite } = useFavorites({ data: library.favorites, loadedAt });
+  const preferredActresses = usePreferredActresses({ data: library.preferredActresses, loadedAt });
 
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchInput, setSearchInput] = useState('');
+  // 輸入框立即反應，清單篩選延後：打字不會被重算卡住
+  const searchQuery = useDeferredValue(searchInput);
   const [activeFavActress, setActiveFavActress] = useState('全部');
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
   const [showFavActressOnly, setShowFavActressOnly] = useState(false);
@@ -48,6 +63,11 @@ export function HomeView({ initialMovies }: HomeViewProps) {
   // 篩選、排序與分頁屬於可延後的畫面切換：先讓載入遮罩繪製，再更新卡片清單。
   const switchView = (action: () => void) => startViewTransition(action);
  
+  // 預載女優篩選選單，切換篩選模式時立即可用
+  useEffect(() => {
+    void import('./CategoryDropdown');
+  }, []);
+
   // 首頁穩定後在背景預抓預售資料；使用者若先點擊，仍立即請求。
   useEffect(() => {
     const timer = window.setTimeout(() => setUpcomingPrefetchReady(true), UPCOMING_PREFETCH_DELAY_MS);
@@ -64,7 +84,8 @@ export function HomeView({ initialMovies }: HomeViewProps) {
   } = useUpcomingMovies({
     enabled: shouldFetchUpcoming(upcomingPrefetchReady, showUpcomingOnly),
   });
-  const deleteUpcoming = useDeleteUpcomingMovie();
+  const { mutate: deleteUpcoming } = useDeleteUpcomingMovie();
+  const handleDeleteUpcoming = useCallback((code: string) => deleteUpcoming(code), [deleteUpcoming]);
 
   // 點擊當下先開啟遮罩，避免 query 尚未回報 isLoading 前先短暫渲染空清單。
   const toggleUpcomingView = () => {
@@ -117,40 +138,24 @@ export function HomeView({ initialMovies }: HomeViewProps) {
     [movies, favoriteFilter]
   );
 
-  const favActressSet = useMemo(
-    () => new Set(preferredActresses.map((a) => a.trim().toLowerCase()).filter(Boolean)),
+  // 選單片數可晚一步更新，讓愛心與清單先反應
+  const countedFavorites = useDeferredValue(favoriteMovies);
+
+  const preferredNames = useMemo(
+    () => preferredActresses.map((a) => a.trim()).filter(Boolean),
     [preferredActresses]
   );
+  const favActressSet = useMemo(() => new Set(preferredNames.map((a) => a.toLowerCase())), [preferredNames]);
 
   // 收藏限定時可從所有收藏作品篩女優；一般「喜愛女優」模式僅列手動追蹤名單。
   const favActressCounts = useMemo(() => {
     if (showFavoritesOnly) {
-      const baseCounts = countActressAppearances(favoriteMovies.map((m) => m.actress));
-      const candidateNames = new Set([
-        ...Object.keys(baseCounts),
-        ...preferredActresses.map((a) => a.trim()).filter(Boolean),
-      ]);
-      const counts: Record<string, number> = {};
-      for (const act of candidateNames) {
-        const count = favoriteMovies.filter((m) => isActressInMovie(act, m)).length;
-        if (count > 0) {
-          counts[act] = count;
-        }
-      }
-      return counts;
+      const baseCounts = countActressAppearances(countedFavorites.map((m) => m.actress));
+      return countMoviesByActress([...Object.keys(baseCounts), ...preferredNames], countedFavorites);
     }
     if (!showFavActressOnly) return {};
-    const counts: Record<string, number> = {};
-    for (const act of preferredActresses) {
-      const trimmed = act.trim();
-      if (!trimmed) continue;
-      const count = movies.filter((m) => isActressInMovie(trimmed, m)).length;
-      if (count > 0) {
-        counts[trimmed] = count;
-      }
-    }
-    return counts;
-  }, [showFavoritesOnly, showFavActressOnly, favoriteMovies, preferredActresses, movies]);
+    return countMoviesByActress(preferredNames, movies);
+  }, [showFavoritesOnly, showFavActressOnly, countedFavorites, preferredNames, movies]);
 
   // 女優篩選下拉選單選項（按片數降冪排列，同片數再按筆劃/字母排序）
   const availableFavActressesOrdered = useMemo(() => {
@@ -201,8 +206,9 @@ export function HomeView({ initialMovies }: HomeViewProps) {
       });
     }
  
+    const q = searchQuery.toLowerCase();
+    const findPreferred = createActressFinder(showFavActressOnly ? preferredNames : NO_NAMES);
     const result = movies.filter((m) => {
-      const q = searchQuery.toLowerCase();
       const matchesSearch =
         m.title.toLowerCase().includes(q) ||
         m.code.toLowerCase().includes(q) ||
@@ -218,7 +224,7 @@ export function HomeView({ initialMovies }: HomeViewProps) {
           (!!m.actress &&
             listActressNames(m.actress)
               .some((a) => favActressSet.has(a.toLowerCase()))) ||
-          preferredActresses.some((name) => matchActress(name, m.title));
+          findPreferred(m.title).size > 0;
       }
 
       return matchesSearch && matchesFav && matchesFavActress;
@@ -227,7 +233,7 @@ export function HomeView({ initialMovies }: HomeViewProps) {
     return sortMovies(result, sortBy, sortDirection);
   }, [
     movies, upcomingMovies, searchQuery, activeFavActress, showFavoritesOnly,
-    showFavActressOnly, showUpcomingOnly, favActressSet, preferredActresses, favoriteFilter, sortBy, sortDirection,
+    showFavActressOnly, showUpcomingOnly, favActressSet, preferredNames, favoriteFilter, sortBy, sortDirection,
   ]);
  
   // 篩選/搜尋/排序條件的指紋；變動時 MovieGrid 自動回到第一頁。
@@ -247,7 +253,7 @@ export function HomeView({ initialMovies }: HomeViewProps) {
   );
  
   const handleResetFilters = () => switchView(() => {
-    setSearchQuery('');
+    setSearchInput('');
     setActiveFavActress('全部');
     setShowFavoritesOnly(false);
     setShowFavActressOnly(false);
@@ -266,8 +272,8 @@ export function HomeView({ initialMovies }: HomeViewProps) {
   return (
     <main className="min-h-screen bg-background text-white font-inter selection:bg-indigo-500/30">
       <Header
-        searchQuery={searchQuery}
-        onSearchChange={setSearchQuery}
+        searchQuery={searchInput}
+        onSearchChange={setSearchInput}
         categories={availableFavActressesOrdered}
         activeCategory={activeFavActress}
         onCategoryChange={(value) => switchView(() => setActiveFavActress(value))}
@@ -313,11 +319,11 @@ export function HomeView({ initialMovies }: HomeViewProps) {
       <div className="mx-auto max-w-[1400px] px-4 py-8 sm:px-6 lg:px-10">
         <MovieGrid
           movies={filtered}
-          favorites={favorites}
+          isFavorite={isFavorite}
           onToggleFavorite={toggleFavorite}
           resetKey={pageResetKey}
           onPageChange={(navigate) => switchView(navigate)}
-          onDeleteUpcoming={(code) => deleteUpcoming.mutate(code)}
+          onDeleteUpcoming={handleDeleteUpcoming}
         />
       </div>
       <AddMovieDialog
@@ -335,7 +341,7 @@ export function HomeView({ initialMovies }: HomeViewProps) {
           setShowFavoritesOnly(false);
           setShowFavActressOnly(false);
           setActiveFavActress('全部');
-          setSearchQuery(code);
+          setSearchInput(code);
         })}
       />
       {(isSwitchingView || isUpcomingLoadPending || (showUpcomingOnly && upcomingLoading)) && (

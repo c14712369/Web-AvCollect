@@ -213,3 +213,27 @@ test('過期量正常時照常永久移除：只清過期的那幾部', async ()
   assert.equal(await trash.purgeExpiredTrash(), 10);
   assert.equal((await trash.listTrashedMovies()).length, 20);
 });
+
+// ── 首屏一次帶下的資料會直接成為前端快取，缺漏必須拋錯而不是當成「沒有」 ──
+test('getLibrary：片庫、收藏、喜愛女優一次讀齊，且不附前端用不到的明細', async () => {
+  await seedProtectedLibrary();
+  const library = await q.getLibrary();
+  assert.equal(library.movies.length, 6);
+  assert.deepEqual(library.favorites, ['FAV-001']);
+  assert.deepEqual(library.preferredActresses, ['三上悠亞']);
+  assert.ok(library.loadedAt > 0);
+  for (const movie of library.movies) {
+    assert.equal('matchBreakdown' in movie, false);
+    assert.equal('themes' in movie, false);
+  }
+});
+
+test('getLibrary：收藏讀取失敗必須拋錯，不可帶空收藏給前端', async () => {
+  await seedMovie('FRESH-001', 3);
+  await db.run(sql`ALTER TABLE favorites RENAME TO favorites_hidden`);
+  try {
+    await assert.rejects(q.getLibrary());
+  } finally {
+    await db.run(sql`ALTER TABLE favorites_hidden RENAME TO favorites`);
+  }
+});

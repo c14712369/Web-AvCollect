@@ -2,6 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { applyListDelta } from '@/lib/config-patch';
+import { seedQuery, type ServerSnapshot } from '@/lib/server-snapshot';
 
 const QUERY_KEY = ['preferred-actresses'] as const;
 
@@ -14,12 +15,16 @@ const fetchPreferredActresses = async (): Promise<string[]> => {
   return json.preferredActresses;
 };
 
+/** 尚未載入時的固定參照，避免每次 render 都換新陣列而觸發重算。 */
+const NOT_LOADED: string[] = [];
+
 /** 牆面「喜愛女優」篩選用：讀取設定頁手動維護的女優清單。 */
-export const usePreferredActresses = (): string[] => {
-  const { data = [] } = useQuery({
+export const usePreferredActresses = (snapshot?: ServerSnapshot<string[]>): string[] => {
+  const { data = NOT_LOADED } = useQuery({
     queryKey: QUERY_KEY,
     queryFn: fetchPreferredActresses,
     staleTime: 60_000,
+    ...seedQuery(snapshot),
   });
   return data;
 };

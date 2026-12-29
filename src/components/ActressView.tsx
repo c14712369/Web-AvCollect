@@ -5,14 +5,16 @@ import { ArrowLeft, User } from 'lucide-react';
 import type { Movie } from '@/types/av';
 import { MovieGrid } from './MovieGrid';
 import { useFavorites } from '@/hooks/useFavorites';
+import type { ServerSnapshot } from '@/lib/server-snapshot';
 
 interface ActressViewProps {
   name: string;
   works: Movie[];
+  favorites: ServerSnapshot<string[]>;
 }
 
-export function ActressView({ name, works }: ActressViewProps) {
-  const { favorites, toggleFavorite } = useFavorites();
+export function ActressView({ name, works, favorites }: ActressViewProps) {
+  const { isFavorite, toggleFavorite } = useFavorites(favorites);
 
   const sourceBreakdown = works.reduce<Record<string, number>>((acc, m) => {
     acc[m.source] = (acc[m.source] ?? 0) + 1;
@@ -65,7 +67,7 @@ export function ActressView({ name, works }: ActressViewProps) {
       <div className="mx-auto max-w-[1400px] px-4 py-8 sm:px-6 lg:px-10">
         <MovieGrid
           movies={works}
-          favorites={favorites}
+          isFavorite={isFavorite}
           onToggleFavorite={toggleFavorite}
         />
       </div>

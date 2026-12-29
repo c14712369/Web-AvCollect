@@ -12,7 +12,7 @@ import { extractMaker, extractThemes, extractActress } from '@/lib/metadata';
 import { matchActress } from '@/lib/actress-matcher';
 import { getConfig } from '@/lib/config';
 import { decideCleanup } from '@/lib/cleanup-guard';
-import { ensureViewedMoviesTable, listViewedCodes } from './viewed';
+import { listViewedCodes } from './viewed';
 import { moveMoviesToTrash, purgeExpiredTrash } from './movie-trash';
 import {
   buildProfileFromFeatures,
@@ -44,14 +44,8 @@ const themesOf = (row: typeof movies.$inferSelect): string[] => {
   return real?.length ? real : extractThemes(row.title);
 };
 
-const enrich = (row: typeof movies.$inferSelect, prefActresses: string[]): Movie => {
-  let act = row.actress || extractActress(row.title);
-  if (!act) {
-    const found = prefActresses.find((prefName) => matchActress(prefName, row.title));
-    if (found) {
-      act = found;
-    }
-  }
+/** 卡片顯示用的基本欄位（不含評分與主題）。 */
+const toCard = (row: typeof movies.$inferSelect, actress: string | null): Movie => {
   return {
     code: row.code,
     title: row.title,
@@ -62,8 +56,7 @@ const enrich = (row: typeof movies.$inferSelect, prefActresses: string[]): Movie
     addedAt: row.createdAt.toISOString(),
     releaseDate: row.releaseDate ?? null,
     maker: extractMaker(row.code),
-    themes: themesOf(row),
-    actress: act,
+    actress,
   };
 };
 
@@ -80,6 +73,11 @@ const featuresOf = (row: typeof movies.$inferSelect, prefActresses: string[]): M
     actress: act,
     themes: themesOf(row),
   };
+};
+
+const enrich = (row: typeof movies.$inferSelect, prefActresses: string[]): Movie => {
+  const features = featuresOf(row, prefActresses);
+  return { ...toCard(row, features.actress), themes: features.themes };
 };
 
 export { ensureViewedMoviesTable, recordMovieView, listViewedCodes } from './viewed';
@@ -106,17 +104,17 @@ export async function cleanupStaleUnviewedMovies(force = false): Promise<number>
   lastCleanupTime = now;
 
   try {
-    await ensureViewedMoviesTable();
-    const cfg = await getConfig();
-    const favCodes = new Set(await listFavorites());
-    const viewedCodes = await listViewedCodes();
     const twoWeeksAgo = new Date(now - 14 * 24 * 60 * 60 * 1000);
-
-    // 撈取入庫滿 14 天的影片進行檢查
-    const oldMovies = await db
-      .select()
-      .from(movies)
-      .where(lt(movies.createdAt, twoWeeksAgo));
+    // 並行讀取；任一項失敗 Promise.all 就會拋錯 → 整次中止，不會拿缺漏的保護訊號去刪片
+    const [cfg, favoriteCodes, viewedCodes, oldMovies, [{ total }]] = await Promise.all([
+      getConfig(),
+      listFavorites(),
+      listViewedCodes(),
+      // 撈取入庫滿 14 天的影片進行檢查
+      db.select().from(movies).where(lt(movies.createdAt, twoWeeksAgo)),
+      db.select({ total: sql<number>`count(*)` }).from(movies),
+    ]);
+    const favCodes = new Set(favoriteCodes);
 
     const toDelete: MovieRow[] = [];
     for (const m of oldMovies) {
@@ -142,7 +140,6 @@ export async function cleanupStaleUnviewedMovies(force = false): Promise<number>
 
     // 自動刪片不可逆，且仰賴收藏/瀏覽紀錄當保護傘：
     // 保護訊號異常或單次刪除量過大時一律中止，等人確認（見 cleanup-guard）。
-    const [{ total }] = await db.select({ total: sql<number>`count(*)` }).from(movies);
     const decision = decideCleanup({
       totalMovies: Number(total),
       favoritesCount: favCodes.size,
@@ -168,24 +165,35 @@ export async function cleanupStaleUnviewedMovies(force = false): Promise<number>
   }
 }
 
-export const listMovies = async (): Promise<Movie[]> => {
+export interface Library {
+  movies: Movie[];
+  favorites: string[];
+  preferredActresses: string[];
+  /** 讀取時間（epoch ms），前端據此判斷這份資料是否已過期。 */
+  loadedAt: number;
+}
+
+/** 影片牆首屏需要的全部資料；一次讀齊，前端不必載入後再各抓一次。 */
+export const getLibrary = async (): Promise<Library> => {
   // 自動清理過期且未曾瀏覽的非喜愛女優影片
   try {
     await cleanupStaleUnviewedMovies();
   } catch (e) {
-    console.warn('[listMovies] auto cleanup error:', e);
+    console.warn('[getLibrary] auto cleanup error:', e);
   }
 
-  const cfg = await getConfig();
-  const rows = await db
-    .select()
-    .from(movies)
-    .orderBy(desc(movies.createdAt));
+  const loadedAt = Date.now();
+  const [cfg, rows, favoriteCodes] = await Promise.all([
+    getConfig(),
+    db.select().from(movies).orderBy(desc(movies.createdAt)),
+    listFavorites(),
+  ]);
+  const works = rows.map((row) => ({ row, features: featuresOf(row, cfg.preferredActresses) }));
 
   // 由收藏行為 + 手動清單即時建立口味側寫，再為每部片算契合度。
-  const favCodes = new Set(await listFavorites());
+  const favCodes = new Set(favoriteCodes);
   const profile = buildProfileFromFeatures(
-    rows.filter((r) => favCodes.has(r.code)).map((r) => featuresOf(r, cfg.preferredActresses)),
+    works.filter(({ row }) => favCodes.has(row.code)).map(({ features }) => features),
     {
       preferredActresses: cfg.preferredActresses,
       preferredIssuers: cfg.preferredIssuers,
@@ -196,24 +204,29 @@ export const listMovies = async (): Promise<Movie[]> => {
   // 標籤軟黑名單：隱藏命中黑名單標籤的片，但追蹤女優優先保留
   const blocked = new Set(cfg.blockedTags);
   const visible = blocked.size === 0
-    ? rows
-    : rows.filter((row) => {
-        const feats = featuresOf(row, cfg.preferredActresses);
-        const hit = feats.themes.some((t) => blocked.has(t));
-        return !hit || hasActressMatch(feats, profile);
+    ? works
+    : works.filter(({ features }) => {
+        const hit = features.themes.some((t) => blocked.has(t));
+        return !hit || hasActressMatch(features, profile);
       });
 
-  return visible.map((row) => {
-    const match = classify(featuresOf(row, cfg.preferredActresses), profile);
-    return {
-      ...enrich(row, cfg.preferredActresses),
-      matchScore: match.score,
-      matchTier: match.tier,
-      matchReasons: match.reasons,
-      matchBreakdown: match.breakdown,
-    };
-  });
+  return {
+    movies: visible.map(({ row, features }) => {
+      const match = classify(features, profile);
+      return {
+        ...toCard(row, features.actress),
+        matchScore: match.score,
+        matchTier: match.tier,
+        ...(match.tier === 'low' ? {} : { matchReasons: match.reasons }),
+      };
+    }),
+    favorites: favoriteCodes,
+    preferredActresses: cfg.preferredActresses,
+    loadedAt,
+  };
 };
+
+export const listMovies = async (): Promise<Movie[]> => (await getLibrary()).movies;
 
 export const insertMovie = async (data: MovieInsert): Promise<Movie | null> => {
   const cfg = await getConfig();
@@ -423,9 +436,12 @@ export interface TagSettings {
 }
 
 export const getTagSettings = async (): Promise<TagSettings> => {
-  const cfg = await getConfig();
-  const favCodes = new Set(await listFavorites());
-  const rows = await db.select().from(movies);
+  const [cfg, favoriteCodes, rows] = await Promise.all([
+    getConfig(),
+    listFavorites(),
+    db.select().from(movies),
+  ]);
+  const favCodes = new Set(favoriteCodes);
 
   const favCounts = new Map<string, number>();
   const nonFavCounts = new Map<string, number>();

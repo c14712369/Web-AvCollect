@@ -2,7 +2,6 @@
 
 import React from 'react';
 import Image from 'next/image';
-import { motion } from 'framer-motion';
 import { Heart, ImageOff, Target, Trash2 } from 'lucide-react';
 import { Movie } from '@/types/av';
 import { stripLeadingMovieCode, upgradeImageUrl } from '@/lib/utils';
@@ -10,6 +9,8 @@ import { stripLeadingMovieCode, upgradeImageUrl } from '@/lib/utils';
 interface AvCardProps {
   movie: Movie;
   favorited: boolean;
+  /** 首屏封面：立即且優先下載。 */
+  priority?: boolean;
   onToggleFavorite: (code: string) => void;
   /** 左鍵/Enter：直接在新分頁開啟。 */
   onOpen: (movie: Movie) => void;
@@ -22,7 +23,8 @@ interface AvCardProps {
 const LONG_PRESS_MS = 480;
 const LONG_PRESS_TOLERANCE = 10;
 
-export const AvCard: React.FC<AvCardProps> = ({ movie, favorited, onToggleFavorite, onOpen, onOpenMenu, onDeleteUpcoming }) => {
+/** memo：按愛心只重繪那一張，不必重繪整頁卡片（props 的函式參照需固定）。 */
+export const AvCard = React.memo(function AvCard({ movie, favorited, priority = false, onToggleFavorite, onOpen, onOpenMenu, onDeleteUpcoming }: AvCardProps) {
   const handleFavoriteClick = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (consumeLongPress()) return;
@@ -106,7 +108,7 @@ export const AvCard: React.FC<AvCardProps> = ({ movie, favorited, onToggleFavori
       role="link"
       tabIndex={0}
       aria-label={`${movie.code} ${movie.title}（右鍵或長按開啟選單）`}
-      className="group relative flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-white/5 backdrop-blur-md transition-[transform,border-color,box-shadow] duration-300 ease-out hover:-translate-y-1 hover:scale-[1.02] hover:border-white/20 hover:shadow-[0_0_20px_rgba(255,255,255,0.05)] active:scale-[0.99] cursor-pointer select-none [-webkit-touch-callout:none] outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/70 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950"
+      className="group relative flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-white/5 transition-[transform,border-color,box-shadow] duration-300 ease-out hover:-translate-y-1 hover:scale-[1.02] hover:border-white/20 hover:shadow-[0_0_20px_rgba(255,255,255,0.05)] active:scale-[0.99] cursor-pointer select-none [-webkit-touch-callout:none] outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/70 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950"
       onClick={handleClick}
       onAuxClick={(e) => {
         if (e.button === 1) onOpen(movie);
@@ -138,6 +140,7 @@ export const AvCard: React.FC<AvCardProps> = ({ movie, favorited, onToggleFavori
             alt={movie.title}
             fill
             unoptimized
+            priority={priority}
             referrerPolicy="no-referrer"
             draggable={false}
             onError={handleImgError}
@@ -149,32 +152,30 @@ export const AvCard: React.FC<AvCardProps> = ({ movie, favorited, onToggleFavori
 
         {/* 收藏 / 預售新片刪除按鈕 */}
         {movie.category === '預售新片' && onDeleteUpcoming ? (
-          <motion.button
-            whileHover={{ scale: 1.15 }}
-            whileTap={{ scale: 0.9 }}
+          <button
+            type="button"
             aria-label={`刪除預售片 ${movie.code}`}
             onClick={(e) => {
               e.stopPropagation();
               if (consumeLongPress()) return;
               onDeleteUpcoming(movie.code);
             }}
-            className="absolute top-2 left-2 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-black/40 text-white backdrop-blur-md border border-white/5 transition-colors hover:bg-rose-500/40"
+            className="absolute top-2 left-2 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-black/40 text-white backdrop-blur-md border border-white/5 transition-[scale,transform,background-color] duration-200 ease-out hover:scale-[1.15] active:scale-90 hover:bg-rose-500/40"
           >
             <Trash2 className="h-3.5 w-3.5 text-rose-400" />
-          </motion.button>
+          </button>
         ) : (
-          <motion.button
-            whileHover={{ scale: 1.15 }}
-            whileTap={{ scale: 0.9 }}
+          <button
+            type="button"
             onClick={handleFavoriteClick}
             aria-label={favorited ? `取消收藏 ${movie.code}` : `收藏 ${movie.code}`}
             aria-pressed={favorited}
-            className="absolute top-2 left-2 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-black/40 text-white backdrop-blur-md border border-white/5 transition-colors hover:bg-black/60"
+            className="absolute top-2 left-2 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-black/40 text-white backdrop-blur-md border border-white/5 transition-[scale,transform,background-color] duration-200 ease-out hover:scale-[1.15] active:scale-90 hover:bg-black/60"
           >
             <Heart
               className={`h-3.5 w-3.5 transition-colors ${favorited ? 'fill-red-500 text-red-500' : 'text-white/70'}`}
             />
-          </motion.button>
+          </button>
         )}
 
         {/* 口味契合度徽章（僅 high / medium 顯示，避免雜訊） */}
@@ -219,6 +220,6 @@ export const AvCard: React.FC<AvCardProps> = ({ movie, favorited, onToggleFavori
       </div>
     </div>
   );
-};
+});
 
 export default AvCard;

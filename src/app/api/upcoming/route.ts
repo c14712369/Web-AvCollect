@@ -11,14 +11,16 @@ export async function GET() {
   try {
     const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
 
-    // 自動清理已過期的預售新片 (releaseDate < today)
-    try {
-      await db.delete(upcomingMovies).where(lt(upcomingMovies.releaseDate, today));
-    } catch (cleanupErr) {
-      console.warn('[GET /api/upcoming] auto cleanup expired upcoming failed:', cleanupErr);
-    }
+    // 自動清理已過期的預售新片 (releaseDate < today)；下面的查詢本來就排除過期片，可同時進行
+    const cleanupExpired = db
+      .delete(upcomingMovies)
+      .where(lt(upcomingMovies.releaseDate, today))
+      .catch((cleanupErr) => {
+        console.warn('[GET /api/upcoming] auto cleanup expired upcoming failed:', cleanupErr);
+      });
 
-    const [, rows] = await Promise.all([
+    const [, , rows] = await Promise.all([
+      cleanupExpired,
       getConfig(),
       db
         .select()

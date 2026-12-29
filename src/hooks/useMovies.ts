@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Movie } from '@/types/av';
 import { mergeAddedMovie } from '@/lib/manual-movie';
+import { seedQuery, type ServerSnapshot } from '@/lib/server-snapshot';
 
 const QUERY_KEY = ['movies'] as const;
 
@@ -33,8 +34,8 @@ const addMovie = async (url: string): Promise<{ movie: Movie; outcome: AddMovieO
   return { movie: json.movie, outcome: json.outcome ?? 'inserted' };
 };
 
-export const useMovies = () => {
-  return useQuery({ queryKey: QUERY_KEY, queryFn: fetchMovies });
+export const useMovies = (snapshot?: ServerSnapshot<Movie[]>) => {
+  return useQuery({ queryKey: QUERY_KEY, queryFn: fetchMovies, ...seedQuery(snapshot) });
 };
 
 export const useAddMovie = () => {

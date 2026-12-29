@@ -3,8 +3,17 @@ import type { Movie } from '@/types/av';
 export type SortOption = 'added' | 'actress' | 'maker';
 export type SortDirection = 'asc' | 'desc';
 
+/** 共用同一個 collator；localeCompare 帶 locale 每次都要重新解析，千筆排序會明顯變慢。 */
+const collator = new Intl.Collator('zh-Hant');
+
 const compareText = (left: string, right: string, direction: SortDirection) => {
-  const result = left.localeCompare(right, 'zh-Hant');
+  const result = collator.compare(left, right);
+  return direction === 'asc' ? result : -result;
+};
+
+/** ISO 8601 字串直接比大小即為時間先後，不需語系排序。 */
+const compareIso = (left: string, right: string, direction: SortDirection) => {
+  const result = left < right ? -1 : left > right ? 1 : 0;
   return direction === 'asc' ? result : -result;
 };
 
@@ -17,7 +26,7 @@ export function sortMovies(movies: Movie[], option: SortOption, direction: SortD
       if (!leftDate && !rightDate) return 0;
       if (!leftDate) return 1;
       if (!rightDate) return -1;
-      return compareText(leftDate, rightDate, direction);
+      return compareIso(leftDate, rightDate, direction);
     }
 
     const leftValue = option === 'actress' ? left.actress ?? '' : left.maker;

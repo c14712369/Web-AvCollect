@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useQueryClient } from '@tanstack/react-query';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ArrowLeft, Plus, X, Tag, Ban, Sparkles, Loader2, Check, Save, RefreshCw, Star, Building2, Wrench } from 'lucide-react';
 import type { TagSettings } from '@/lib/db/queries';
@@ -24,6 +25,12 @@ const TABS: { key: SettingsTab; label: string; icon: React.ReactNode }[] = [
 ];
 
 export function SettingsView({ initial }: Props) {
+  const queryClient = useQueryClient();
+  /** 設定會改變片單評分、廠商名與喜愛女優；存檔後讓首頁快取失效，返回時立即重抓。 */
+  const invalidateLibrary = () => {
+    queryClient.invalidateQueries({ queryKey: ['movies'] });
+    queryClient.invalidateQueries({ queryKey: ['preferred-actresses'] });
+  };
   const [tracked, setTracked] = useState<string[]>(initial.trackedTags);
   const [blocked, setBlocked] = useState<string[]>(initial.blockedTags);
   const [preferredActresses, setPreferredActresses] = useState<string[]>(initial.preferredActresses);
@@ -89,6 +96,7 @@ export function SettingsView({ initial }: Props) {
       const data = await res.json();
       if (!data.success) throw new Error(typeof data.error === 'string' ? data.error : '儲存失敗');
       setError('');
+      invalidateLibrary();
     } catch (e) {
       if ((e as Error).name === 'AbortError') return;
       // 失敗：拉真實狀態回來、別猜
@@ -152,6 +160,7 @@ export function SettingsView({ initial }: Props) {
       setBlockedSuggestions(data.blockedSuggestions);
       setActressSuggestions(data.actressSuggestions);
       setSavedAt(Date.now());
+      invalidateLibrary();
     } catch (e) {
       setError((e as Error).message);
     } finally {

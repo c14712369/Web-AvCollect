@@ -1,11 +1,14 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { LayoutGrid, Heart, Plus, Loader2, Calendar, Clock, Settings, Star, User, Building2, ArrowDownAZ, ArrowUpAZ } from 'lucide-react';
-import { CategoryDropdown } from './CategoryDropdown';
 import { SearchInput } from './SearchInput';
 import { LogoutButton } from './LogoutButton';
 import type { SortDirection, SortOption } from '@/lib/movie-sort';
+
+// 只有篩選模式才出現；HomeView 會在首屏後預載，切換時不會閃空
+const CategoryDropdown = dynamic(() => import('./CategoryDropdown').then((m) => m.CategoryDropdown));
 
 export type { SortOption } from '@/lib/movie-sort';
 

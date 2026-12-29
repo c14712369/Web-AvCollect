@@ -1,8 +1,8 @@
 import Link from 'next/link';
 import { ArrowLeft, User } from 'lucide-react';
-import { listMovies } from '@/lib/db/queries';
+import { getLibrary } from '@/lib/db/queries';
 import { ActressView } from '@/components/ActressView';
-import { matchActress } from '@/lib/actress-matcher';
+import { isActressInMovie } from '@/lib/actress-matcher';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,10 +14,8 @@ export default async function ActressPage({ params }: PageProps) {
   const { name: encoded } = await params;
   const name = decodeURIComponent(encoded);
 
-  const all = await listMovies();
-  const works = all.filter((m) =>
-    (m.actress && matchActress(name, m.actress)) || matchActress(name, m.title)
-  );
+  const { movies, favorites, loadedAt } = await getLibrary();
+  const works = movies.filter((m) => isActressInMovie(name, m));
 
   if (works.length === 0) {
     return (
@@ -38,5 +36,5 @@ export default async function ActressPage({ params }: PageProps) {
     );
   }
 
-  return <ActressView name={name} works={works} />;
+  return <ActressView name={name} works={works} favorites={{ data: favorites, loadedAt }} />;
 }

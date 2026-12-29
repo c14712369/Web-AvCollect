@@ -43,7 +43,7 @@ export function ScoreBreakdown({ movie }: Props) {
   const issuer = toIssuer(movie.code);
   const isBlocked = cfg?.blockedIssuers.includes(issuer);
   const blockedTagHits = cfg
-    ? movie.themes.filter((t) => cfg.blockedTags.includes(t))
+    ? (movie.themes ?? []).filter((t) => cfg.blockedTags.includes(t))
     : [];
 
   return (

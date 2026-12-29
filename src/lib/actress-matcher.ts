@@ -123,8 +123,10 @@ function buildActressVariants(prefName: string): string[] {
 
 interface CompiledActress {
   variants: readonly string[];
-  /** 目標字串需先轉小寫。 */
-  matches: (targetLower: string) => boolean;
+  /** 中日文變體：子字串比對。 */
+  substrings: readonly string[];
+  /** 英文變體：需有單字邊界。 */
+  patterns: readonly RegExp[];
 }
 
 /**
@@ -147,11 +149,7 @@ function compileActress(prefName: string): CompiledActress {
     return new RegExp('\\b' + escaped.replace(/\s+/g, '\\s+') + '\\b', 'i');
   });
 
-  const compiled: CompiledActress = {
-    variants,
-    matches: (targetLower) =>
-      substrings.some((v) => targetLower.includes(v)) || patterns.some((p) => p.test(targetLower)),
-  };
+  const compiled: CompiledActress = { variants, substrings, patterns };
   compiledActresses.set(prefName, compiled);
   return compiled;
 }
@@ -216,7 +214,9 @@ export function countActressAppearances(
  */
 export function matchActress(prefName: string, targetText: string): boolean {
   if (!prefName || !targetText) return false;
-  return compileActress(prefName).matches(targetText.toLowerCase());
+  const targetLower = targetText.toLowerCase();
+  const { substrings, patterns } = compileActress(prefName);
+  return substrings.some((v) => targetLower.includes(v)) || patterns.some((p) => p.test(targetLower));
 }
 
 interface ActressSearchable {
@@ -224,22 +224,55 @@ interface ActressSearchable {
   title: string;
 }
 
-/** 影片物件不會就地修改（更新時會換新物件），所以能以物件為鍵記住結果；影片移除後自動回收。 */
-const movieActressResults = new WeakMap<ActressSearchable, Map<string, boolean>>();
-
-/** 這部片（女優欄位或標題）是否有該女優；同一部片同一位女優只比對一次。 */
+/** 這部片（女優欄位或標題）是否有該女優。 */
 export function isActressInMovie(name: string, movie: ActressSearchable): boolean {
-  let results = movieActressResults.get(movie);
-  if (!results) {
-    results = new Map();
-    movieActressResults.set(movie, results);
-  }
-  const known = results.get(name);
-  if (known !== undefined) return known;
+  return (!!movie.actress && matchActress(name, movie.actress)) || matchActress(name, movie.title);
+}
 
-  const found = (!!movie.actress && matchActress(name, movie.actress)) || matchActress(name, movie.title);
-  results.set(name, found);
-  return found;
+/**
+ * 一次找出文字裡出現名單中的哪些女優，命中規則與 matchActress 完全相同。
+ * 變體依首字建索引，每段文字只掃一遍；名單再長也不會變成「女優 × 影片」逐一比對。
+ */
+export function createActressFinder(names: readonly string[]) {
+  const byFirstChar = new Map<string, { variant: string; name: string }[]>();
+  const patterns: { pattern: RegExp; name: string }[] = [];
+  for (const name of new Set(names)) {
+    if (!name) continue;
+    const compiled = compileActress(name);
+    for (const variant of compiled.substrings) {
+      const bucket = byFirstChar.get(variant[0]);
+      if (bucket) bucket.push({ variant, name });
+      else byFirstChar.set(variant[0], [{ variant, name }]);
+    }
+    for (const pattern of compiled.patterns) patterns.push({ pattern, name });
+  }
+
+  return (text: string | null | undefined, found: Set<string> = new Set()): Set<string> => {
+    if (!text) return found;
+    const lower = text.toLowerCase();
+    for (let i = 0; i < lower.length; i++) {
+      for (const { variant, name } of byFirstChar.get(lower[i]) ?? []) {
+        if (lower.startsWith(variant, i)) found.add(name);
+      }
+    }
+    for (const { pattern, name } of patterns) {
+      if (pattern.test(lower)) found.add(name);
+    }
+    return found;
+  };
+}
+
+/** 名單中每位女優各有幾部片（女優欄位或標題命中），0 部的不列出。 */
+export function countMoviesByActress(
+  names: readonly string[],
+  movies: readonly ActressSearchable[]
+): Record<string, number> {
+  const find = createActressFinder(names);
+  const counts: Record<string, number> = {};
+  for (const movie of movies) {
+    for (const name of find(movie.title, find(movie.actress))) counts[name] = (counts[name] ?? 0) + 1;
+  }
+  return counts;
 }
 
 /** 結構化女優欄位 → 女優名清單；括號內的別名/讀音（如「松本一香 (松本いちか)」）視為同一人。 */
