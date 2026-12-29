@@ -12,10 +12,13 @@ import { usePreferredActresses } from '@/hooks/usePreferredActresses';
 import { useAddMovie, useMovies } from '@/hooks/useMovies';
 import { useUpcomingMovies, useDeleteUpcomingMovie } from '@/hooks/useUpcomingMovies';
 import { useKeyboardShortcuts } from '@/hooks/useKeyboardShortcuts';
-import { countActressAppearances, listActressNames, matchActress } from '@/lib/actress-matcher';
+import { countActressAppearances, isActressInMovie, listActressNames, matchActress } from '@/lib/actress-matcher';
 import { sortMovies, type SortDirection } from '@/lib/movie-sort';
 import { toIsoTimestamp } from '@/lib/client-state';
 import { shouldFetchUpcoming, UPCOMING_PREFETCH_DELAY_MS } from '@/lib/interaction-performance';
+
+/** 固定參照，避免每次 render 都讓下游 useMemo 失效。 */
+const NO_MOVIES: Movie[] = [];
 
 interface HomeViewProps {
   initialMovies: Movie[];
@@ -106,9 +109,13 @@ export function HomeView({ initialMovies }: HomeViewProps) {
     },
   ]);
 
-  const favoriteMovies = useMemo(() => {
-    return movies.filter((m) => isFavorite(m.code));
-  }, [movies, isFavorite]);
+  // 只有「收藏限定」的清單會隨收藏變動；其他畫面按愛心時不必重算整個片庫。
+  const favoriteFilter = showFavoritesOnly ? isFavorite : null;
+
+  const favoriteMovies = useMemo(
+    () => (favoriteFilter ? movies.filter((m) => favoriteFilter(m.code)) : NO_MOVIES),
+    [movies, favoriteFilter]
+  );
 
   const favActressSet = useMemo(
     () => new Set(preferredActresses.map((a) => a.trim().toLowerCase()).filter(Boolean)),
@@ -125,9 +132,7 @@ export function HomeView({ initialMovies }: HomeViewProps) {
       ]);
       const counts: Record<string, number> = {};
       for (const act of candidateNames) {
-        const count = favoriteMovies.filter(
-          (m) => (!!m.actress && matchActress(act, m.actress)) || matchActress(act, m.title)
-        ).length;
+        const count = favoriteMovies.filter((m) => isActressInMovie(act, m)).length;
         if (count > 0) {
           counts[act] = count;
         }
@@ -139,9 +144,7 @@ export function HomeView({ initialMovies }: HomeViewProps) {
     for (const act of preferredActresses) {
       const trimmed = act.trim();
       if (!trimmed) continue;
-      const count = movies.filter((m) =>
-        (!!m.actress && matchActress(trimmed, m.actress)) || matchActress(trimmed, m.title)
-      ).length;
+      const count = movies.filter((m) => isActressInMovie(trimmed, m)).length;
       if (count > 0) {
         counts[trimmed] = count;
       }
@@ -204,14 +207,12 @@ export function HomeView({ initialMovies }: HomeViewProps) {
         m.title.toLowerCase().includes(q) ||
         m.code.toLowerCase().includes(q) ||
         (m.actress ?? '').toLowerCase().includes(q);
-      const matchesFav = !showFavoritesOnly || isFavorite(m.code);
+      const matchesFav = !favoriteFilter || favoriteFilter(m.code);
 
       // 收藏限定與喜愛女優模式都可搭配女優篩選。
       let matchesFavActress = true;
       if (activeFavActress !== '全部' && (showFavoritesOnly || showFavActressOnly)) {
-        matchesFavActress =
-          (!!m.actress && matchActress(activeFavActress, m.actress)) ||
-          matchActress(activeFavActress, m.title);
+        matchesFavActress = isActressInMovie(activeFavActress, m);
       } else if (showFavActressOnly) {
         matchesFavActress =
           (!!m.actress &&
@@ -226,7 +227,7 @@ export function HomeView({ initialMovies }: HomeViewProps) {
     return sortMovies(result, sortBy, sortDirection);
   }, [
     movies, upcomingMovies, searchQuery, activeFavActress, showFavoritesOnly,
-    showFavActressOnly, showUpcomingOnly, favActressSet, preferredActresses, isFavorite, sortBy, sortDirection,
+    showFavActressOnly, showUpcomingOnly, favActressSet, preferredActresses, favoriteFilter, sortBy, sortDirection,
   ]);
  
   // 篩選/搜尋/排序條件的指紋；變動時 MovieGrid 自動回到第一頁。

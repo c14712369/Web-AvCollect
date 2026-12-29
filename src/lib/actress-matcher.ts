@@ -102,10 +102,7 @@ export function toJapaneseKanji(name: string): string {
   return name.split('').map(char => map[char] || char).join('');
 }
 
-/**
- * 取得一位女優的所有中日文變體（小寫且已去空格）。
- */
-export function getActressVariants(prefName: string): string[] {
+function buildActressVariants(prefName: string): string[] {
   const list = [prefName, toJapaneseKanji(prefName)];
   const upperPref = prefName.toUpperCase().trim();
   
@@ -122,6 +119,49 @@ export function getActressVariants(prefName: string): string[] {
   }
   
   return Array.from(new Set(list.map(s => s.toLowerCase().trim()).filter(Boolean)));
+}
+
+interface CompiledActress {
+  variants: readonly string[];
+  /** 目標字串需先轉小寫。 */
+  matches: (targetLower: string) => boolean;
+}
+
+/**
+ * 每個名字的變體與比對器只建一次。對照表是常數，結果永遠不變；
+ * 影片牆一次重算就有數十萬次比對，逐次重建會讓畫面卡住十幾秒。
+ */
+const compiledActresses = new Map<string, CompiledActress>();
+
+function compileActress(prefName: string): CompiledActress {
+  const cached = compiledActresses.get(prefName);
+  if (cached) return cached;
+
+  const variants = buildActressVariants(prefName);
+  // 只有純 ASCII（英文名）需要單字邊界防護；
+  // CJK/假名/長音/全形符號等一律用子字串比對（\b 在非 ASCII 字元旁永遠不成立）
+  const isAscii = (variant: string) => /^[\x00-\x7F]+$/.test(variant);
+  const substrings = variants.filter((v) => !isAscii(v));
+  const patterns = variants.filter(isAscii).map((variant) => {
+    const escaped = variant.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&');
+    return new RegExp('\\b' + escaped.replace(/\s+/g, '\\s+') + '\\b', 'i');
+  });
+
+  const compiled: CompiledActress = {
+    variants,
+    matches: (targetLower) =>
+      substrings.some((v) => targetLower.includes(v)) || patterns.some((p) => p.test(targetLower)),
+  };
+  compiledActresses.set(prefName, compiled);
+  return compiled;
+}
+
+/**
+ * 取得一位女優的所有中日文變體（小寫且已去空格）。
+ * 回傳複本，呼叫端可自由排序或修改。
+ */
+export function getActressVariants(prefName: string): string[] {
+  return [...compileActress(prefName).variants];
 }
 
 /** actress 欄位的多人切割規則（與收藏限定下拉、喜愛女優篩選共用）。 */
@@ -176,20 +216,30 @@ export function countActressAppearances(
  */
 export function matchActress(prefName: string, targetText: string): boolean {
   if (!prefName || !targetText) return false;
-  const targetLower = targetText.toLowerCase();
-  const variants = getActressVariants(prefName);
-  
-  return variants.some((variant) => {
-    // 只有純 ASCII（英文名）需要單字邊界防護；
-    // CJK/假名/長音/全形符號等一律用子字串比對（\b 在非 ASCII 字元旁永遠不成立）
-    const isAscii = /^[\x00-\x7F]+$/.test(variant);
-    if (!isAscii) {
-      return targetLower.includes(variant);
-    }
-    const escaped = variant.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&');
-    const regex = new RegExp('\\b' + escaped.replace(/\s+/g, '\\s+') + '\\b', 'i');
-    return regex.test(targetLower);
-  });
+  return compileActress(prefName).matches(targetText.toLowerCase());
+}
+
+interface ActressSearchable {
+  actress?: string | null;
+  title: string;
+}
+
+/** 影片物件不會就地修改（更新時會換新物件），所以能以物件為鍵記住結果；影片移除後自動回收。 */
+const movieActressResults = new WeakMap<ActressSearchable, Map<string, boolean>>();
+
+/** 這部片（女優欄位或標題）是否有該女優；同一部片同一位女優只比對一次。 */
+export function isActressInMovie(name: string, movie: ActressSearchable): boolean {
+  let results = movieActressResults.get(movie);
+  if (!results) {
+    results = new Map();
+    movieActressResults.set(movie, results);
+  }
+  const known = results.get(name);
+  if (known !== undefined) return known;
+
+  const found = (!!movie.actress && matchActress(name, movie.actress)) || matchActress(name, movie.title);
+  results.set(name, found);
+  return found;
 }
 
 /** 結構化女優欄位 → 女優名清單；括號內的別名/讀音（如「松本一香 (松本いちか)」）視為同一人。 */

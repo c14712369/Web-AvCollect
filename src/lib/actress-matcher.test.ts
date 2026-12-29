@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { countActressAppearances, matchActress, canonicalizeActressName } from './actress-matcher';
-import { listActressNames } from './actress-matcher';
+import { countActressAppearances, getActressVariants, matchActress, canonicalizeActressName } from './actress-matcher';
+import { isActressInMovie, listActressNames } from './actress-matcher';
 
 // 收藏限定的女優下拉選項來自收藏片的 actress 欄位切割，
 // 因此「同字串自比對」必須恆為 true，否則篩選必定零結果。
@@ -84,4 +84,36 @@ test('canonicalizeActressName：將異體字/假名/舊藝名與括號別名統�
   assert.equal(canonicalizeActressName('松本一香 (松本いちか)'), '松本一香');
   assert.equal(canonicalizeActressName('逢沢みゆ、桜空もも'), '逢澤美優、櫻空桃');
   assert.equal(canonicalizeActressName(null), null);
+});
+
+// 2026-12-29：按一次愛心，「收藏限定」畫面會重算 214 位女優 × 1151 部片，
+// 每次比對都重建整份譯名對照，主執行緒卡住約 13 秒。
+test('matchActress：收藏限定的整批比對量不可卡住畫面', () => {
+  const names = Array.from({ length: 200 }, (_, i) => `測試女優${i}`);
+  const titles = Array.from({ length: 1000 }, (_, i) => `作品標題 ${i} 明里つむぎ`);
+  const startedAt = performance.now();
+  for (const name of names) for (const title of titles) matchActress(name, title);
+  const elapsed = performance.now() - startedAt;
+  // 修正前約 5 秒以上、修正後數十毫秒；門檻留寬，避免慢機器誤報。
+  assert.ok(elapsed < 1000, `200×1000 次比對耗時 ${Math.round(elapsed)}ms`);
+});
+
+test('getActressVariants：改動回傳陣列不會污染後續比對', () => {
+  const first = getActressVariants('明里紬');
+  const expected = [...first];
+  first.length = 0;
+  assert.deepEqual(getActressVariants('明里紬'), expected);
+  assert.equal(matchActress('明里紬', '明里つむぎ'), true);
+});
+
+test('isActressInMovie：女優欄位或標題任一命中即算，重複查詢結果一致', () => {
+  const byActress = { actress: '明里つむぎ', title: '作品' };
+  const byTitle = { actress: null, title: '作品 明里つむぎ' };
+  const none = { actress: '高橋聖子', title: '作品' };
+  for (let i = 0; i < 2; i++) {
+    assert.equal(isActressInMovie('明里紬', byActress), true);
+    assert.equal(isActressInMovie('明里紬', byTitle), true);
+    assert.equal(isActressInMovie('明里紬', none), false);
+    assert.equal(isActressInMovie('高橋聖子', none), true);
+  }
 });
