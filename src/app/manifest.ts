@@ -1,4 +1,5 @@
 import { MetadataRoute } from 'next'
+import { MANIFEST_ICONS } from '@/lib/app-icons'
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
@@ -7,14 +8,9 @@ export default function manifest(): MetadataRoute.Manifest {
     description: 'Modern Asset Collection & Digital Management Tool',
     start_url: '/',
     display: 'standalone',
-    background_color: '#09090b',
-    theme_color: '#818cf8',
-    icons: [
-      {
-        src: '/icon.png',
-        sizes: 'any',
-        type: 'image/png',
-      },
-    ],
+    // 與 globals.css 的 --background、layout 的 themeColor 同色，開啟畫面才不會閃色
+    background_color: '#17171f',
+    theme_color: '#17171f',
+    icons: [...MANIFEST_ICONS],
   }
 }
